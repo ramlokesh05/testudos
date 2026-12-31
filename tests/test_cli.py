@@ -2468,6 +2468,97 @@ class TestExitCodes:
     def test_a_usage_error_is_four_from_the_console_script(self):
         assert self._entry("run", "--no-such-option").returncode == 4
 
+    @pytest.mark.parametrize(
+        "error_args",
+        [
+            ["--ci-format", "abc"],
+            ["--coverage-fail-under", "nan"],
+            ["--unknown-option"],
+        ],
+    )
+    @pytest.mark.parametrize("to_file", [False, True])
+    def test_json_usage_error_from_console_script(self, tmp_path, error_args, to_file):
+        output = tmp_path / "result.json"
+        output.write_text("stale")
+        # Put the bad value before the format and file flags: a parser may
+        # fail before it has converted either of those options.
+        args = ["run", "-p", "3.12", *error_args, "--format=json"]
+        if to_file:
+            args.extend(["-o", str(output)])
+        result = self._entry(*args)
+        assert result.returncode == 4
+        assert error_args[0] in strip_ansi(result.stderr)
+        payload = json.loads(output.read_text() if to_file else result.stdout)
+        assert payload["success"] is False
+        assert payload["schema"] == SCHEMA_VERSION
+        assert payload["generated_by"]["testudos"]
+        assert "uv" in payload["generated_by"]
+        assert error_args[0] in payload["error"]
+        if to_file:
+            assert result.stdout == ""
+        else:
+            assert output.read_text() == "stale"
+
+    def test_parser_error_uses_the_run_environment(self, monkeypatch, tmp_path):
+        output = tmp_path / "result.json"
+        output.write_text("stale")
+        monkeypatch.setenv("TESTUDOS_FORMAT", "json")
+        monkeypatch.setenv("TESTUDOS_OUTPUT", str(output))
+        result = self._entry("run", "--coverage-fail-under", "nan")
+        assert result.returncode == 4
+        assert result.stdout == ""
+        assert json.loads(output.read_text())["success"] is False
+
+    def test_an_explicit_text_format_overrides_the_environment(self, monkeypatch, tmp_path):
+        output = tmp_path / "result.json"
+        monkeypatch.setenv("TESTUDOS_FORMAT", "json")
+        monkeypatch.setenv("TESTUDOS_OUTPUT", str(output))
+        result = self._entry("run", "--coverage-fail-under", "nan", "--format=text")
+        assert result.returncode == 4
+        assert result.stdout == ""
+        assert not output.exists()
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--test-arg", "--format=json"],
+            ["--", "--format=json"],
+            ["--format=json", "--format=text"],
+        ],
+    )
+    def test_parser_error_does_not_mistake_other_arguments_for_json_format(self, args):
+        result = self._entry("run", "--coverage-fail-under", "nan", *args)
+        assert result.returncode == 4
+        assert result.stdout == ""
+
+    def test_missing_output_value_does_not_overwrite_previous_path(self, tmp_path):
+        output = tmp_path / "result.json"
+        output.write_text("stale")
+        result = self._entry("run", "--format=json", "-o", str(output), "--output")
+        assert result.returncode == 4
+        assert output.read_text() == "stale"
+
+    def test_matrix_parse_error_uses_stdout_not_the_output_file(self, tmp_path):
+        output = tmp_path / "result.json"
+        output.write_text("stale")
+        result = self._entry(
+            "run", "--coverage-fail-under", "nan", "--matrix=package", "--output", str(output)
+        )
+        assert result.returncode == 4
+        assert json.loads(result.stdout)["success"] is False
+        assert output.read_text() == "stale"
+
+    def test_versions_parser_error_gets_a_json_document(self):
+        result = self._entry("versions", "--unknown-option", "--format", "json")
+        assert result.returncode == 4
+        assert json.loads(result.stdout)["success"] is False
+
+    def test_json_usage_error_when_test_args_cannot_be_split(self, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_TEST_ARGS", "'")
+        result = self._entry("run", "--dry-run", "--format=json")
+        assert result.returncode == 4
+        assert "TESTUDOS_TEST_ARGS" in json.loads(result.stdout)["error"]
+
     def test_help_is_zero(self):
         assert self._entry("--help").returncode == 0
 

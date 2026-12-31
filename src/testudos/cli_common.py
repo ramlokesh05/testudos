@@ -79,6 +79,16 @@ def expect_json(json_mode: bool, output: Path | None) -> None:
     _json_target = (json_mode, output)
 
 
+def write_error_json(message: str, output: Path | None) -> None:
+    """Write one error document, preserving the original failure if the write fails."""
+    try:
+        write_json_output(build_error_json(message), output)
+    except OutputWriteError as e:
+        # The run has already failed; a write failure on the way out is
+        # worth saying, but it must not replace the reason.
+        print_error(str(e))
+
+
 def _report(
     message: str, *, json_mode: bool, output: Path | None, cause: BaseException | None
 ) -> None:
@@ -94,12 +104,7 @@ def _report(
         elif sys.exc_info()[0] is not None:
             traceback.print_exc()
     if json_mode:
-        try:
-            write_json_output(build_error_json(message), output)
-        except OutputWriteError as e:
-            # The run has already failed; a write failure on the way out is
-            # worth saying, but it must not replace the reason.
-            print_error(str(e))
+        write_error_json(message, output)
 
 
 def fail(

@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Annotated, ParamSpec
 
 import typer
+from typer.core import TyperGroup
+from typer.main import get_command
 
 from testudos import github, tools, ui
 from testudos.changes import ChangeDetectionError, change_impact
@@ -27,6 +29,7 @@ from testudos.cli_common import (
     report_crash,
     say_version_warnings,
     warn_about_untested_floor,
+    write_error_json,
     write_json_or_exit,
 )
 from testudos.config import COVERAGE_REPORT_FORMATS, removed_variables
@@ -140,7 +143,9 @@ def _flag(given: bool | None, variable: str) -> bool | None:
 TEST_ARG_OPTION = "--test-arg"
 
 
-def _test_args(given: list[str] | None) -> list[str] | None:
+def _test_args(
+    given: list[str] | None, *, json_mode: bool, output: Path | None
+) -> list[str] | None:
     """The test arguments asked for: --test-arg (or `--`), else TESTUDOS_TEST_ARGS.
 
     The variable is split as a shell would split it, since a template's
@@ -155,7 +160,12 @@ def _test_args(given: list[str] | None) -> list[str] | None:
     try:
         return shlex.split(value)
     except ValueError as e:
-        fail(f"TESTUDOS_TEST_ARGS could not be split: {e}", code=EXIT_USAGE)
+        fail(
+            f"TESTUDOS_TEST_ARGS could not be split: {e}",
+            json_mode=json_mode,
+            output=output,
+            code=EXIT_USAGE,
+        )
 
 
 def _given_as(ctx: typer.Context, param: str, option: str, variable: str) -> str:
@@ -187,7 +197,11 @@ def _passthrough(argv: list[str]) -> list[str]:
     split = argv.index("--")
     head, tail = argv[:split], argv[split + 1 :]
     if "run" not in head:
-        ui.print_error("Arguments after -- are only for testudos run")
+        message = "Arguments after -- are only for testudos run"
+        ui.print_error(message)
+        json_mode, output = _usage_error_target(head)
+        if json_mode:
+            write_error_json(message, output)
         sys.exit(EXIT_USAGE)
     return [*head, *(f"{TEST_ARG_OPTION}={arg}" for arg in tail)]
 
@@ -694,6 +708,8 @@ def run(
     if ci_format not in github.CI_FORMATS:
         fail(
             f"Invalid --ci-format '{ci_format}'. Must be one of: {', '.join(github.CI_FORMATS)}",
+            json_mode=json_mode,
+            output=output,
             code=EXIT_USAGE,
         )
     github.configure(ci_format, stdout_reserved=json_mode and output is None)
@@ -740,7 +756,7 @@ def run(
         coverage=coverage,
         coverage_source=coverage_source,
         test_dependencies=test_dependency,
-        test_args=_test_args(test_arg),
+        test_args=_test_args(test_arg, json_mode=json_mode, output=output),
         allow_failure=allow_failure,
         deadline=_deadline_seconds(
             deadline,
@@ -1143,6 +1159,44 @@ def main(
     ctx.with_resource(interrupt_on_termination_signals())
 
 
+def _usage_error_target(argv: list[str]) -> tuple[bool, Path | None]:
+    """Recover a JSON destination on a command line that failed to parse.
+
+    Parse option names and their raw values with the same parser as typer,
+    but do not convert values or invoke callbacks: conversion is often what
+    failed. A known option can occur after the error, be repeated, use an alias
+    or take a value that looks like an option (notably --test-arg).
+    Unknown options are left unparsed on the recovery pass. A missing option
+    argument makes the destination ambiguous, so leave its file untouched.
+    """
+    root = get_command(app)
+    if not isinstance(root, TyperGroup):
+        return False, None
+    root_context = typer.Context(root, info_name="testudos")
+    try:
+        _, rest, _ = root.make_parser(root_context).parse_args(argv.copy())
+        if not rest or rest[0] not in {"run", "versions"}:
+            return False, None
+        name = rest[0]
+        command = root.get_command(root_context, name)
+        if command is None:
+            return False, None
+        context = typer.Context(
+            command, parent=root_context, info_name=name, ignore_unknown_options=True
+        )
+        options, _, _ = command.make_parser(context).parse_args(rest[1:])
+    except _UsageError:
+        return False, None
+
+    if name == "versions":
+        return options.get("format") == "json", None
+    if options.get("matrix") is not None:
+        return True, None
+    format = options.get("format", os.environ.get("TESTUDOS_FORMAT") or "text")
+    output = options.get("output", os.environ.get("TESTUDOS_OUTPUT") or None)
+    return format == "json", Path(output) if output is not None else None
+
+
 def entrypoint() -> None:
     """The ``testudos`` console script: ``app``, with exit codes that say why.
 
@@ -1152,10 +1206,14 @@ def entrypoint() -> None:
     exception nothing else handled is a crash: ``EXIT_ERROR``, never the 1
     that Python would exit with and CI would read as failing tests.
     """
+    argv = _passthrough(sys.argv[1:])
     try:
-        code = app(args=_passthrough(sys.argv[1:]), standalone_mode=False)
+        code = app(args=argv.copy(), standalone_mode=False)
     except _UsageError as e:
         e.show()  # type: ignore[attr-defined]
+        json_mode, output = _usage_error_target(argv)
+        if json_mode:
+            write_error_json(e.format_message(), output)  # type: ignore[attr-defined]
         sys.exit(EXIT_USAGE)
     except _ClickException as e:
         e.show()  # type: ignore[attr-defined]

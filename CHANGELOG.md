@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build code does when it runs. Linked from the README.
 
 ### Fixed
+- Usage errors, including invalid option values found before a run starts,
+  now leave the usual error document on stdout or in the requested
+  `--output` file when `--format json` or a machine-readable matrix was
+  selected. Diagnostics remain on stderr and the exit code is still 4 (#493).
 - Under `--coverage`, a pytest-cov threshold written in `test-command`
   (`pytest --cov-fail-under=100`) or in a `pytest.toml` / `.pytest.toml` is
   applied, as one in the other pytest configuration files, `PYTEST_ADDOPTS` or
